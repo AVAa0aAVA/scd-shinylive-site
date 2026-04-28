@@ -1,30 +1,16 @@
-# =============================================================================
-#  build.R
-#
-#  Purpose: Build a standalone Shinylive site from the professor's SCD effect
-#           size calculator, hosted in his public GitHub repo.
-#
-#  Pipeline:
-#    1. Fetch the Shiny app source from GitHub into a temporary directory.
-#    2. Apply compatibility patches to the local copies.
-#       The professor's GitHub repo is NEVER modified.
-#    3. Export the patched app as a static Shinylive website into ./docs/.
-#
-#  Run locally:   Rscript build.R
-#  Run in CI:     triggered by .github/workflows/deploy.yml
-# =============================================================================
+
 
 suppressPackageStartupMessages({
   library(shinylive)
 })
 
-# ── Configuration ────────────────────────────────────────────────────────────
+# Configuration
 GITHUB_USER   <- "jepusto"
 GITHUB_REPO   <- "SingleCaseES"
 GITHUB_BRANCH <- "main"
 APP_SUBPATH   <- "inst/shiny-examples/SCD-effect-sizes"
 
-OUTPUT_DIR    <- "docs"   # GitHub Pages default folder
+OUTPUT_DIR    <- "docs"
 
 RAW_BASE <- sprintf(
   "https://raw.githubusercontent.com/%s/%s/%s/%s",
@@ -41,12 +27,10 @@ MD_FILES <- c(
 )
 
 
-# ── Helper: find the full line-range of a multi-line R function call ─────────
-# Given the starting line of a call like `f(...)` that may span multiple lines,
-# returns c(start, end) where `end` is the line containing the matching `)`.
+# Helper: find the R function call
 find_call_range <- function(lines, start_idx) {
-  # Count parens from the start of the call. The call ends when depth returns
-  # to zero AFTER we've seen at least one opening paren.
+  # Count parens from the start of the call. 
+  # The call ends when depth returns to zero AFTER we've seen at least one opening paren.
   depth <- 0
   seen_open <- FALSE
   for (i in start_idx:length(lines)) {
@@ -66,7 +50,7 @@ find_call_range <- function(lines, start_idx) {
 }
 
 
-# ── Step 1: Fetch source files from GitHub ───────────────────────────────────
+# Step 1: Fetch source files from GitHub
 app_dir <- tempfile("scd-app-")
 dir.create(file.path(app_dir, "markdown"), recursive = TRUE)
 
@@ -84,14 +68,15 @@ fetch_file <- function(remote_path, local_path) {
 }
 
 for (f in R_FILES)  fetch_file(f, file.path(app_dir, f))
-for (f in MD_FILES) fetch_file(paste0("markdown/", f),
-                               file.path(app_dir, "markdown", f))
+
+for (f in MD_FILES) fetch_file(paste0("markdown/", f), file.path(app_dir, "markdown", f))
 
 
-# ── Step 2: Apply compatibility patches ──────────────────────────────────────
+# Step 2: Apply compatibility patches
 message("→ Applying Shinylive compatibility patches...")
 
-# Patch A — server.R: remove the whole session$onSessionEnded(...) block
+# For server.R: remove the whole session$onSessionEnded(...) block
+
 patch_server_stopapp <- function(path) {
   sv <- readLines(path, warn = FALSE)
   start_idx <- grep("session\\$onSessionEnded", sv)
@@ -99,10 +84,10 @@ patch_server_stopapp <- function(path) {
   rng <- find_call_range(sv, start_idx[1])
   sv <- sv[-(rng[1]:rng[2])]
   writeLines(sv, path, useBytes = TRUE)
-  message("   ok  removed session$onSessionEnded block from server.R")
+  message("ok  removed session$onSessionEnded block from server.R")
 }
 
-# Patch B — ui.R: stub out rclipboard::rclipboardSetup()  (single-line call)
+# For ui.R: stub out rclipboard::rclipboardSetup()  (single-line call)
 patch_ui_rclipboard <- function(path) {
   ui_lines <- readLines(path, warn = FALSE)
   new_lines <- gsub(
@@ -112,21 +97,16 @@ patch_ui_rclipboard <- function(path) {
   )
   if (!identical(new_lines, ui_lines)) {
     writeLines(new_lines, path, useBytes = TRUE)
-    message("   ok  stubbed rclipboardSetup() in ui.R")
+    message("ok  stubbed rclipboardSetup() in ui.R")
   }
 }
 
-# Patch C — server.R: replace multi-line rclipboard calls with a safe no-op
-#   The bug in the previous version was commenting out ONLY the first line of
-#   a multi-line call, leaving stray `tooltip = ...,` and `)` behind. We now
-#   find the full call range using paren depth and replace it wholesale.
+# For server.R: replace multi-line rclipboard calls
 patch_server_rclipboard <- function(path) {
   sv <- readLines(path, warn = FALSE)
   hits <- grep("rclipboard::", sv)
   if (length(hits) == 0) return(invisible(NULL))
 
-  # Process from bottom to top so line numbers stay valid after each deletion.
-  # Collapse each call (which may span several lines) into a single comment.
   for (h in rev(hits)) {
     rng <- find_call_range(sv, h)
     indent <- sub("^(\\s*).*", "\\1", sv[rng[1]])
@@ -137,7 +117,7 @@ patch_server_rclipboard <- function(path) {
     )
   }
   writeLines(sv, path, useBytes = TRUE)
-  message("   ok  stubbed ", length(hits), " rclipboard call(s) in server.R")
+  message("ok  stubbed ", length(hits), " rclipboard call(s) in server.R")
 }
 
 # Patch D — server.R: guard readxl / janitor (xlsx upload path only)
@@ -145,17 +125,9 @@ patch_server_optional_pkgs <- function(path) {
   sv <- readLines(path, warn = FALSE)
   before <- sv
 
-  sv <- gsub(
-    "readxl::excel_sheets\\((.+?)\\)",
-    "tryCatch(readxl::excel_sheets(\\1), error = function(e) character(0))",
-    sv
-  )
-  sv <- gsub(
-    "readxl::read_xlsx\\((.+?)\\)",
-    "tryCatch(readxl::read_xlsx(\\1), error = function(e) NULL)",
-    sv
-  )
-  # Drop the `|> janitor::clean_names(...)` pipeline step if present.
+  sv <- gsub("readxl::excel_sheets\\((.+?)\\)", "tryCatch(readxl::excel_sheets(\\1), error = function(e) character(0))", sv)
+  sv <- gsub("readxl::read_xlsx\\((.+?)\\)", "tryCatch(readxl::read_xlsx(\\1), error = function(e) NULL)", sv)
+
   # Match across possible line breaks.
   joined <- paste(sv, collapse = "\n")
   joined <- gsub(
@@ -177,12 +149,11 @@ patch_server_rclipboard(file.path(app_dir, "server.R"))
 patch_server_optional_pkgs(file.path(app_dir, "server.R"))
 
 
-# ── Step 2a: Force-declare every transitive dependency we need ───────────────
-# shinylive::export() only scans for top-level `library(...)` calls and
-# sometimes misses dependencies-of-dependencies (e.g. ggplot2 loads `munsell`
-# at runtime via loadNamespace, which the scanner does not see). We write
-# a helper file that is never sourced by the app itself but makes every
-# required package visible to the scanner.
+# A little Trick
+# shinylive::export() scans the code for calls to library() to determine which R packages to include in the package. 
+# However, some packages (such as ggplot2) dynamically load other packages (such as munsell and farver) at runtime, 
+# and the scanner sometimes misses these “hidden dependencies.”
+# So, just write all the pakcages here for "detection"
 deps_script <- c(
   "# This file exists solely so that shinylive::export() detects every",
   "# transitive dependency. It is NEVER sourced by the Shiny app.",
@@ -233,10 +204,10 @@ deps_script <- c(
   "}"
 )
 writeLines(deps_script, file.path(app_dir, "_deps.R"), useBytes = TRUE)
-message("   ok  wrote _deps.R with forced dependency list")
+message("ok  wrote _deps.R with forced dependency list")
 
 
-# ── Step 2b: Sanity-check the patched files parse as R ───────────────────────
+# Sanity-check the patched files parse as R
 for (f in c("ui.R", "server.R", "_deps.R")) {
   res <- tryCatch(
     parse(file = file.path(app_dir, f)),
@@ -251,7 +222,7 @@ for (f in c("ui.R", "server.R", "_deps.R")) {
 message("→ Patched files parse cleanly.")
 
 
-# ── Step 3: Export to static Shinylive site ──────────────────────────────────
+# Export to static Shinylive site
 if (dir.exists(OUTPUT_DIR)) {
   message("→ Cleaning existing ", OUTPUT_DIR, "/ ...")
   unlink(OUTPUT_DIR, recursive = TRUE, force = TRUE)
@@ -260,10 +231,8 @@ if (dir.exists(OUTPUT_DIR)) {
 message("→ Exporting Shinylive site to ", OUTPUT_DIR, "/ ...")
 message("   (this downloads WebR + all WASM package binaries; first run is slow)")
 
-# Modern shinylive uses `quiet` rather than `verbose`
 shinylive::export(appdir = app_dir, destdir = OUTPUT_DIR, quiet = FALSE)
 
-# GitHub Pages requires .nojekyll to serve _underscore-prefixed files/folders
 file.create(file.path(OUTPUT_DIR, ".nojekyll"))
 
 message("\nok  Build complete.")
